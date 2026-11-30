@@ -3,6 +3,7 @@
 // reset email, Claude connector); feature modules add theirs through features.checks(). A check that throws
 // is reported as one item, never as a failed page.
 import * as ai from './ai.js';
+import { ownerMode } from './auth.js';
 import * as features from './features.js';
 
 async function aiItems(env, user) {
@@ -42,7 +43,9 @@ async function accountItems(env, user) {
         : { id: 'connector', ok: true, level: 'info', says: 'Claude: not linked yet.', fix: 'Make a connector link in Settings and add it to Claude as a custom connector.' },
     cred && cred.has_email
       ? { id: 'email', ok: true, level: 'ok', says: 'Password reset: your email is saved.' }
-      : { id: 'email', ok: true, level: 'info', says: 'Password reset: no email saved, so ask Mo for a reset code if you forget your password.' },
+      : ownerMode(env)
+        ? { id: 'email', ok: true, level: 'info', says: 'Password reset: this is your own Study Hub, so if you forget your password, your Claude can help you make a new link from your Cloudflare account.' }
+        : { id: 'email', ok: true, level: 'info', says: 'Password reset: no email saved, so ask Mo for a reset code if you forget your password.' },
   ];
 }
 

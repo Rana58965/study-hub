@@ -116,6 +116,7 @@ function renderLogin(root, { app }, notice) {
     });
   });
 
+  let ownCopy = false;
   const email = input({ type: 'email', autocomplete: 'email', inputMode: 'email', autocapitalize: 'off', placeholder: 'you@example.com' });
   const mailMsg = h('p', { class: 'foot', 'aria-live': 'polite' });
   const send = btn('Email me a link', null, 'tinted');
@@ -126,18 +127,23 @@ function renderLogin(root, { app }, notice) {
       const r = await post('/api/auth/reset/email', { email: email.value.trim() });
       mailMsg.textContent = r.message || 'If that email is on an account, a link is on its way. Check your inbox.';
     } catch (e2) {
-      mailMsg.textContent = e2 instanceof ApiError && e2.status === 404 ? 'Email resets are not switched on. Ask Mo for a new link instead.' : e2.message;
+      mailMsg.textContent = e2 instanceof ApiError && e2.status === 404 ? `Email resets are not switched on. ${ownCopy ? 'Your Claude can help you make a new link from your Cloudflare account instead.' : 'Ask Mo for a new link instead.'}` : e2.message;
     }
   }));
+  const askFor = h('p', { class: 'small muted' }, 'Ask Mo for a new link. It lets you choose a new password.');
   const forgot = h('details', { class: 'card', style: 'padding:16px 18px' },
     h('summary', { style: 'cursor:pointer;min-height:28px;color:var(--accent-text);font-size:15px' }, 'Forgot your password?'),
     h('div', { class: 'form', style: 'margin-top:12px' },
-      h('p', { class: 'small muted' }, 'Ask Mo for a new link. It lets you choose a new password.'),
+      askFor,
       h('p', { class: 'small muted' }, 'If you added an email in Settings, you can get a link by email:'),
       email, send, mailMsg));
   frame(root, 'Study Hub', notice || 'Sign in to carry on.', form, forgot);
   get('/api/auth/claim').then(r => {
     if (!r || location.hash !== '#login') return;
+    if (r.own_copy) {
+      ownCopy = true;
+      askFor.textContent = 'This is your own Study Hub, so there is nobody to ask. Your Claude can help you make a new link from your Cloudflare account. It lets you choose a new password.';
+    }
     if (r.open) { root.replaceChildren(); renderClaim(root, { app }); }
     else if (r.setup_needed) {
       root.replaceChildren();

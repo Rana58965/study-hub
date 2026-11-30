@@ -117,7 +117,7 @@ export async function claimOpen(env) {
 
 // For the page: open, or (a copy whose SETUP_CODE is missing, too short or still the example) what to fix.
 export async function claimStatus(env) {
-  if (ownerMode(env)) return { open: await nobodyYet(env) };
+  if (ownerMode(env)) return { open: await nobodyYet(env), own_copy: true };
   const copy = !!env && typeof env.SETUP_CODE === 'string';
   return { open: false, setup_needed: copy && (await nobodyYet(env)) };
 }

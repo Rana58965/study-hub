@@ -38,7 +38,7 @@ test('claim: the template\'s example values never open it; the page is told what
 test('claim: the right code makes the only account and signs in; then the door is shut', async () => {
   const { d, env } = own();
   const c = client(env);
-  assert.deepEqual((await c.call('GET', '/api/auth/claim')).data, { open: true });
+  assert.deepEqual((await c.call('GET', '/api/auth/claim')).data, { open: true, own_copy: true });
   const wrong = await claim(c, { setup_code: 'not-the-code-at-all' });
   assert.equal(wrong.status, 401);
   assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM users WHERE id != ?').bind('mo').first()).n, 0, 'a wrong code makes nothing');
@@ -54,9 +54,12 @@ test('claim: the right code makes the only account and signs in; then the door i
   const meNow = await c.call('GET', '/api/p/me');
   assert.equal(meNow.status, 200);
   assert.equal(meNow.data.own_copy, true, 'Settings offers bringing data in');
+  const mail = (await c.call('GET', '/api/p/self-check')).data.items.find(i => i.id === 'email');
+  assert.doesNotMatch(mail.says, /Mo/, 'no Mo to ask on their own copy');
+  assert.match(mail.says, /Cloudflare/);
   // shut for good: the same code, a fresh browser
   const other = client(env);
-  assert.deepEqual((await other.call('GET', '/api/auth/claim')).data, { open: false });
+  assert.deepEqual((await other.call('GET', '/api/auth/claim')).data, { open: false, own_copy: true });
   const again = await claim(other, { name: 'Eve' });
   assert.equal(again.status, 403);
   assert.equal(again.headers.get('Set-Cookie'), null);
@@ -112,6 +115,7 @@ test('move in: the export from the shared hub lands in their own copy under the 
   assert.ok(data.tables.mnemonics.length >= 1, 'mnemonics are in the export now');
 
   assert.equal((await A.c.call('GET', '/api/p/me')).data.own_copy, undefined, 'not on the shared hub');
+  assert.match((await A.c.call('GET', '/api/p/self-check')).data.items.find(i => i.id === 'email').says, /ask Mo/, 'the shared hub still says ask Mo');
   // moving in is only for their own copy
   assert.equal((await A.c.call('POST', '/api/p/me/import', { table: 'cards', rows: [] })).status, 404);
 
