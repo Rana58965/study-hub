@@ -137,6 +137,7 @@ svg { display: block; }
 .back svg { width: 20px; height: 20px; }
 .section-title { display: flex; align-items: center; gap: 8px; margin: var(--sp-8) 0 var(--sp-3); font: 600 20px/1.2 var(--font-display); letter-spacing: -.016em; }
 .section-title .aside { margin-left: auto; font: 500 15px/1 var(--font); }
+.section-title > svg { flex: none; width: 20px; height: 20px; color: var(--accent-text); }
 
 /* ---------- surfaces ---------- */
 .bento { display: grid; gap: var(--gap); grid-template-columns: repeat(12, minmax(0, 1fr)); }
