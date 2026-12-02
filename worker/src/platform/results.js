@@ -14,6 +14,7 @@ import { looksLikeStem } from '../map/guard.js';
 import { placeTopics } from '../map/ingest/hub.js';
 import { queueStatements } from '../map/queue.js';
 import { userKey, normLabel, dayNoon } from '../map/ingest/map-fields.js';
+import { topicIndex, bestTopic } from './fuzzy.js';
 
 export const MAX_ROWS = 200;
 export const MAX_IMAGES = 4;
@@ -110,6 +111,20 @@ async function subjectOf(env, user, id) {
   return s;
 }
 
+const LIVE = "('proposed','confirmed')";
+
+/** The subject's live topics and its sections, indexed for fuzzy matching (fuzzy.js): one read batch. */
+export async function subjectIndex(env, user, sid) {
+  const [t, u] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, name, unit_id, category_id FROM topics WHERE user_id = ?1 AND (category_id = ?2 OR category2_id = ?2) AND status IN ${LIVE} LIMIT 2000`).bind(user, sid),
+    env.DB.prepare('SELECT id, name FROM units WHERE user_id = ?1 AND category_id = ?2').bind(user, sid),
+  ]);
+  const topics = t.results || [];
+  const index = topicIndex(topics, u.results || []);
+  index.category_of = new Map(topics.map(x => [x.id, x.category_id]));
+  return index;
+}
+
 function dayOf(v) {
   const day = v == null || v === '' ? londonDay() : String(v);
   const t = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T12:00:00Z`) : NaN;
@@ -152,11 +167,24 @@ export async function saveResults(env, user, subject, { bank, day, label = null,
   }
   const inSubject = tid => { const c = cat.get(tid); return !!c && (c.category_id === subject.id || c.category2_id === subject.id); };
 
+  // Second try for the labels still unplaced: fuzzy matching inside this subject (section names without their numbers,
+  // partial words, synonyms). One read batch, only when a row needs it.
+  const fuzzy = new Map();
+  const placedBy = r => { const p = reqIdx.has(keyOf(r)) ? places[reqIdx.get(keyOf(r))] : null; return p && p.topic_id && inSubject(p.topic_id) ? p.topic_id : null; };
+  const misses = rows.filter(r => r.topic && !placedBy(r));
+  if (misses.length) {
+    const index = await subjectIndex(env, user, subject.id);
+    for (const r of misses) {
+      const m = bestTopic(index, r.topic, r.section);
+      if (m) { fuzzy.set(keyOf(r), m.topic_id); cat.set(m.topic_id, { id: m.topic_id, category_id: index.category_of.get(m.topic_id) || subject.id }); }
+    }
+  }
+
   const evidence = [], queue = [];
   let placed = 0, unplaced = 0;
   rows.forEach((r, i) => {
     const p = reqIdx.has(keyOf(r)) ? places[reqIdx.get(keyOf(r))] : null;
-    const topic_id = p && p.topic_id && inSubject(p.topic_id) ? p.topic_id : null;
+    const topic_id = placedBy(r) || fuzzy.get(keyOf(r)) || null;
     let queue_id = null, label_norm = null;
     if (!topic_id) {
       const raw = r.topic || r.section || `${bankInfo.name} ${day} Q${r.q}`;
@@ -196,6 +224,137 @@ export async function saveResults(env, user, subject, { bank, day, label = null,
     evidence: { upsert: evidence },
   });
   return { id, saved: rows.length, placed, unplaced, batch_id, dropped };
+}
+
+// ------------------------------------------------------------------ "Not matched yet": list and move
+
+export const MOVE_MAX = 200;
+const LIST_MAX = 300;
+const rowKey = (logId, q) => `res:${logId}:${q}`;
+const parseRows = s => { try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+
+/** Indexes for several subjects at once (fuzzy.js): one read batch. Map sid -> index. */
+async function subjectIndexes(env, user, sids) {
+  const out = new Map();
+  if (!sids.length) return out;
+  const list = JSON.stringify([...new Set(sids)]);
+  const [t, u] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, name, unit_id, category_id FROM topics WHERE user_id = ?1 AND category_id IN (SELECT value FROM json_each(?2))
+      AND status IN ${LIVE} LIMIT 5000`).bind(user, list),
+    env.DB.prepare('SELECT id, name, category_id FROM units WHERE user_id = ?1 AND category_id IN (SELECT value FROM json_each(?2))').bind(user, list),
+  ]);
+  for (const sid of new Set(sids)) {
+    const topics = (t.results || []).filter(x => x.category_id === sid);
+    out.set(sid, Object.assign(topicIndex(topics, (u.results || []).filter(x => x.category_id === sid)), { category_of: new Map(topics.map(x => [x.id, x.category_id])) }));
+  }
+  return out;
+}
+
+/**
+ * The saved result rows still waiting for a topic, newest first, each with the topic the fuzzy matcher suggests:
+ * [{row, log_id, q, subject_id, bank, bank_name, day, log_label, topic, section, result, suggest: {topic_id, name}|null}].
+ */
+export async function unmatchedRows(env, user, subjectId = null, limit = LIST_MAX) {
+  const [ev, logs] = await env.DB.batch([
+    env.DB.prepare(`SELECT obs_key, source_ref, result FROM evidence WHERE user_id = ?1 AND slot = 0 AND topic_id IS NULL AND kind = 'question'
+      AND source_ref LIKE 'res:%' LIMIT 2000`).bind(user),
+    env.DB.prepare(`SELECT id, bank, subject_id, day, label, rows_json, created_at FROM result_logs WHERE user_id = ?1 AND deleted_at IS NULL
+      AND (?2 IS NULL OR subject_id = ?2) AND id IN (SELECT substr(source_ref, 5) FROM evidence WHERE user_id = ?1 AND slot = 0
+        AND topic_id IS NULL AND kind = 'question' AND source_ref LIKE 'res:%') ORDER BY day DESC, created_at DESC, id DESC LIMIT 200`).bind(user, subjectId || null),
+  ]);
+  const waiting = new Map((ev.results || []).map(e => [e.obs_key, e]));
+  const out = [];
+  for (const log of logs.results || []) {
+    for (const r of parseRows(log.rows_json)) {
+      const key = rowKey(log.id, r.q);
+      const e = waiting.get(key);
+      if (!e) continue;
+      out.push({ row: key, log_id: log.id, q: String(r.q), subject_id: log.subject_id, bank: log.bank, bank_name: (BANKS[log.bank] || {}).name || log.bank,
+        day: log.day, log_label: log.label || null, topic: r.topic || null, section: r.section || null, result: r.result || null, suggest: null });
+      if (out.length >= limit) break;
+    }
+    if (out.length >= limit) break;
+  }
+  const idx = await subjectIndexes(env, user, out.map(r => r.subject_id));
+  for (const r of out) {
+    const m = r.topic ? bestTopic(idx.get(r.subject_id), r.topic, r.section) : null;
+    if (m) r.suggest = { topic_id: m.topic_id, name: m.name };
+  }
+  return out;
+}
+
+/**
+ * Move saved result rows to the topics chosen for them: [{row: 'res:<log>:<q>', topic_id}], one undoable change.
+ * A "Not matched yet" label whose rows are all moved is marked resolved. Returns {moved, batch_id, topics}.
+ */
+export async function moveRows(env, user, moves, { actor = LEARNER, surface = 'web', via = 'results' } = {}) {
+  if (!Array.isArray(moves) || !moves.length) throw new HttpError(400, 'Choose a topic for at least one row.');
+  if (moves.length > MOVE_MAX) throw new HttpError(400, `That is too many rows (${MOVE_MAX} at most in one go).`);
+  const want = new Map();
+  for (const m of moves) {
+    const row = m && typeof m.row === 'string' ? m.row : null;
+    const tid = m && typeof m.topic_id === 'string' ? m.topic_id : null;
+    if (!row || !/^res:[\w-]{1,40}:[\w .()#\/\-]{1,24}$/.test(row) || !tid || tid.length > 200) throw new HttpError(400, 'Each move needs a saved row and a topic.');
+    want.set(row, tid);
+  }
+  const keys = [...want.keys()];
+  const [ev, tp] = await env.DB.batch([
+    env.DB.prepare(`SELECT obs_key, topic_id, queue_id, kind, at, day, source FROM evidence WHERE user_id = ?1 AND slot = 0 AND source_ref LIKE 'res:%'
+      AND obs_key IN (SELECT value FROM json_each(?2))`).bind(user, JSON.stringify(keys)),
+    env.DB.prepare(`SELECT id, name, category_id FROM topics WHERE user_id = ?1 AND status IN ${LIVE} AND id IN (SELECT value FROM json_each(?2))`)
+      .bind(user, JSON.stringify([...new Set(want.values())])),
+  ]);
+  const found = new Map((ev.results || []).map(e => [e.obs_key, e]));
+  const topics = new Map((tp.results || []).map(t => [t.id, t]));
+  for (const [row, tid] of want) {
+    if (!found.has(row)) throw new HttpError(404, 'That result row is not in your list. It may have been deleted.');
+    if (!topics.has(tid)) throw new HttpError(404, 'That topic is not on your map.');
+  }
+  const byTopic = new Map(), from = new Set(), queues = new Map();
+  for (const [row, tid] of want) {
+    const e = found.get(row);
+    if (e.topic_id === tid) continue;
+    if (!byTopic.has(tid)) byTopic.set(tid, []);
+    byTopic.get(tid).push(row);
+    if (e.topic_id) from.add(e.topic_id);
+    if (!e.topic_id && e.queue_id) { if (!queues.has(e.queue_id)) queues.set(e.queue_id, new Set()); queues.get(e.queue_id).add(tid); }
+  }
+  const n = [...byTopic.values()].reduce((a, l) => a + l.length, 0);
+  if (!n) return { moved: 0, batch_id: null, topics: [] };
+
+  // A waiting label is settled when every row still waiting on it moves now (to one topic).
+  const rows = [], events = [];
+  if (queues.size) {
+    const qids = JSON.stringify([...queues.keys()]);
+    const [left, q] = await env.DB.batch([
+      env.DB.prepare(`SELECT queue_id, obs_key FROM evidence WHERE user_id = ?1 AND topic_id IS NULL AND queue_id IN (SELECT value FROM json_each(?2)) LIMIT 2000`).bind(user, qids),
+      env.DB.prepare(`SELECT id, status, label_raw FROM topic_queue WHERE user_id = ?1 AND status = 'open' AND id IN (SELECT value FROM json_each(?2))`).bind(user, qids),
+    ]);
+    const still = new Set((left.results || []).filter(x => !want.has(x.obs_key)).map(x => x.queue_id));
+    for (const item of q.results || []) {
+      const to = queues.get(item.id);
+      if (still.has(item.id) || !to || to.size !== 1) continue;
+      const tid = [...to][0];
+      rows.push({ table: 'topic_queue', op: 'update', key: { id: item.id }, before: { id: item.id, status: 'open', resolved_topic_id: null, resolved_by: null },
+        after: { id: item.id, status: 'resolved', resolved_topic_id: tid, resolved_by: actor } });
+      events.push({ kind: 'results.moved', target_type: 'queue', target_id: item.id, topic_id: tid,
+        summary: summaryOf(`${labelOf(item.label_raw) || 'A label'} matched to ${topics.get(tid).name}`) });
+    }
+  }
+  const names = [...byTopic.keys()].map(t => topics.get(t).name);
+  events.push({ kind: 'results.moved', target_type: 'result_logs', target_id: keys[0].split(':')[1], undoable: false,
+    summary: summaryOf(`Moved ${n} result row${n === 1 ? '' : 's'} to ${names.slice(0, 3).join(', ')}${names.length > 3 ? ' and more' : ''}`) });
+  const batch_id = `b_${rand()}`;
+  await writeBatch(env, user, {
+    actor, surface, via, batch_id, undoable: true, rows, events,
+    // Written as updates (not a repoint) so undo puts each row back where it was.
+    evidence: { upsert: [...byTopic].flatMap(([tid, list]) => list.map(k => {
+      const e = found.get(k);
+      return { obs_key: k, slot: 0, kind: e.kind, at: e.at, day: e.day, source: e.source, topic_id: tid, queue_id: null, label_norm: null, category_id: topics.get(tid).category_id };
+    })) },
+    recompute: [...byTopic.keys(), ...from],
+  });
+  return { moved: n, batch_id, topics: [...byTopic.keys()].map(id => ({ id, name: topics.get(id).name })) };
 }
 
 // ------------------------------------------------------------------ the screenshot read
@@ -322,8 +481,21 @@ async function deleteRoute(request, env, ctx, params, url, user, session) {
   return json({ ok: true });
 }
 
+async function unmatchedRoute(request, env, ctx, params, url, user, session) {
+  requireModule(session, 'results', env);
+  return json({ rows: await unmatchedRows(env, user, url.searchParams.get('subject_id') || null) });
+}
+
+async function moveRoute(request, env, ctx, params, url, user, session) {
+  requireModule(session, 'results', env);
+  const body = await readJson(request, 100_000);
+  return json(await moveRows(env, user, body.moves));
+}
+
 export const ROUTES = [
   ['GET', '/api/p/banks', banksRoute],
+  ['GET', '/api/p/results/unmatched', unmatchedRoute],
+  ['POST', '/api/p/results/move', moveRoute],
   ['POST', '/api/p/results/read', readRoute],
   ['POST', '/api/p/results', saveRoute],
   ['GET', '/api/p/results', listRoute],
@@ -335,13 +507,13 @@ export const ROUTES = [
 const ROW_SCHEMA = {
   type: 'object',
   properties: {
-    q: { type: 'string', description: 'Question number or label, e.g. "3" or "4b".' },
-    result: { type: 'string', enum: ['right', 'wrong', 'partial', 'omitted'], description: 'Only when the marks are not known.' },
-    marks: { type: 'number', description: 'Marks the student got.' },
-    out_of: { type: 'number', description: 'Marks the question was worth.' },
-    topic: { type: 'string', description: 'Short topic label in a few words (never question text).' },
+    q: { type: 'string', description: 'Question number, e.g. "4b".' },
+    result: { type: 'string', enum: ['right', 'wrong', 'partial', 'omitted'], description: 'Only when marks are unknown.' },
+    marks: { type: 'number' },
+    out_of: { type: 'number' },
+    topic: { type: 'string', description: 'Short topic label (never question text).' },
     section: { type: 'string', description: 'Spec section, a few words.' },
-    others_pct: { type: 'number', description: 'Percent of other students who got it right, if shown.' },
+    others_pct: { type: 'number', description: '% of others right, if shown.' },
   },
 };
 
@@ -359,15 +531,15 @@ export const TOOLS = [
     name: 'log_results',
     module: 'results',
     description: "Saves the user's practice results (a question bank session, an app's score screen or a marked past paper) to their study map. "
-      + 'Read the screenshot or marks the user gave you and send one row per question (or per topic when the screen only gives topic scores). '
-      + 'Rows hold numbers and short topic labels only: NEVER send question text, answer options or explanations. The hub decides right and wrong from the marks.',
+      + 'One row per question (or per topic when only topic scores are shown). Numbers and short topic labels only: NEVER send question text or options. '
+      + 'Rows not matched to a topic: result_move.',
     inputSchema: {
       type: 'object',
       properties: {
         subject: { type: 'string', description: 'The subject name or id, e.g. "Biology".' },
         bank: { type: 'string', description: 'Where the results came from: past_paper, save_my_exams, seneca, pmt, isaac or other_app (or the app name).' },
         day: { type: 'string', description: 'YYYY-MM-DD; today if left out.' },
-        label: { type: 'string', description: 'A short label, e.g. "Paper 1 June 2024".' },
+        label: { type: 'string', description: 'e.g. "Paper 1 June 2024".' },
         rows: { type: 'array', items: ROW_SCHEMA, maxItems: MAX_ROWS },
       },
       required: ['subject', 'rows'],
@@ -378,7 +550,43 @@ export const TOOLS = [
       const bank = bankFromName(args.bank) || 'other_app';
       const r = await saveResults(env, user, subject, { bank, day: dayOf(args.day), label: args.label, how: 'claude', rows: args.rows, surface: 'chat', via: 'connector' });
       return { saved: r.saved, placed: r.placed, unplaced: r.unplaced, left_out: r.dropped, id: r.id, batch_id: r.batch_id,
-        note: r.unplaced ? `${r.unplaced} row${r.unplaced === 1 ? '' : 's'} could not be matched to a topic yet; they wait in "Not matched yet".` : 'All rows are on the map.' };
+        note: r.unplaced ? `${r.unplaced} row${r.unplaced === 1 ? '' : 's'} could not be matched to a topic yet; they wait in "Not matched yet" (result_move).` : 'All rows are on the map.' };
+    },
+  },
+  {
+    name: 'result_move',
+    module: 'results',
+    description: 'Result rows "Not matched yet". No moves: lists them with a suggested topic. Moves: puts each row on the named topic (one undoable change).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        subject: { type: 'string' },
+        moves: { type: 'array', maxItems: MOVE_MAX, items: { type: 'object', properties: { row: { type: 'string' }, topic: { type: 'string', description: 'Name or id' } }, required: ['row', 'topic'] } },
+      },
+      additionalProperties: false,
+    },
+    async run(env, user, args) {
+      const subject = args.subject ? await subjectByName(env, user, args.subject) : null;
+      if (!Array.isArray(args.moves) || !args.moves.length) {
+        const rows = await unmatchedRows(env, user, subject ? subject.id : null, 60);
+        return { rows: rows.map(r => ({ row: r.row, topic: r.topic, section: r.section, from: `${r.log_label || r.bank_name} ${r.day} Q${r.q}`, suggest: r.suggest ? r.suggest.name : null })),
+          note: rows.length ? 'Confirm topics with them, then call again with moves.' : 'Nothing is waiting: every saved row is on a topic.' };
+      }
+      // Each row's topic by id, exact name, or the closest name in the row's subject.
+      const logIds = [...new Set(args.moves.map(m => String((m && m.row) || '').split(':')[1]).filter(Boolean))];
+      const logs = (await env.DB.prepare('SELECT id, subject_id FROM result_logs WHERE user_id = ?1 AND id IN (SELECT value FROM json_each(?2))').bind(user, JSON.stringify(logIds)).all()).results || [];
+      const subjOf = new Map(logs.map(l => [l.id, l.subject_id]));
+      const idx = await subjectIndexes(env, user, [...new Set(logs.map(l => l.subject_id))]);
+      const moves = args.moves.map(m => {
+        const sid = subjOf.get(String((m && m.row) || '').split(':')[1]);
+        if (!sid) throw new HttpError(404, `${(m && m.row) || 'A row'} is not one of their saved results. List them first (result_move with no moves).`);
+        const index = idx.get(sid), want = String(m.topic || '').trim(), key = normLabel(want);
+        const hit = index.topics.find(t => t.id === want) || index.topics.find(t => normLabel(t.name) === key) || bestTopic(index, want);
+        if (!hit) throw new HttpError(404, `No topic like "${want.slice(0, 80)}" in that subject. Check the name with subject_topics, or add it with add_topics.`);
+        return { row: m.row, topic_id: hit.id || hit.topic_id };
+      });
+      const r = await moveRows(env, user, moves, { actor: 'claude', surface: 'chat', via: 'connector' });
+      return { moved: r.moved, topics: r.topics.map(t => t.name), batch_id: r.batch_id };
     },
   },
 ];

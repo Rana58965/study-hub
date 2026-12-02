@@ -54,6 +54,8 @@ export const EVENT_KINDS = [
   'plan.changed', 'plan.step',
   // a card Claude rewrote, suspended or kept from the card_fix queue (card-fix.js, 1 Nov), undoable (it puts the card back in Anki)
   'card.fixed',
+  // a saved result row moved to the topic the learner picked (results.js "Not matched yet"), undoable
+  'results.moved',
 ];
 const KIND_SET = new Set(EVENT_KINDS);
 

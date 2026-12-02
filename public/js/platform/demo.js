@@ -477,6 +477,8 @@ on('POST', '/api/p/results', (b) => {
   S.results.unshift(res);
   return OK({ id: res.id, saved: rows.length, placed, unplaced: rows.length - placed, batch_id: batch(() => { S.results = S.results.filter(x => x !== res); return 1; }) }, 201);
 });
+on('GET', '/api/p/results/unmatched', () => offWhen('results') || OK({ rows: [] }));
+on('POST', '/api/p/results/move', (b) => OK({ moved: (b.moves || []).length, batch_id: null, topics: [] }));
 on('GET', '/api/p/results', (b, m, q) => offWhen('results') || OK({ results: S.results.filter(r => !q.get('subject_id') || r.subject_id === q.get('subject_id')).slice(0, Number(q.get('limit')) || 50) }));
 on('DELETE', '/api/p/results/:id', (b, [id]) => { S.results = S.results.filter(r => r.id !== id); return OK({ ok: true }); });
 

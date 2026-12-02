@@ -107,7 +107,8 @@ function paintOne(root, data, app, path, back) {
     h('div', { class: 'grow' },
       h('div', { class: 't-title3' }, s.topics_n ? `${s.seen_n} of ${s.topics_n} topics seen` : 'No topics yet'),
       h('div', { class: 'foot', style: 'margin-top:4px' }, s.topics_n ? `${s.weak_n} weak or very weak` : 'Tap Suggest topics to get a revision checklist, then untick what you do not need.'),
-      data.unplaced ? h('div', { class: 'foot', style: 'margin-top:4px' }, `${plural(data.unplaced, 'result')} could not be matched to a topic yet.`) : null),
+      data.unplaced ? h('div', { class: 'foot', style: 'margin-top:4px' }, `${plural(data.unplaced, 'result')} could not be matched to a topic yet. `,
+        h('a', { href: '#results/unmatched' }, 'Pick their topics')) : null),
     legend());
 
   const secs = h('div', { class: 'card', style: 'margin-top:var(--gap)' }, data.sections.map(sec => {

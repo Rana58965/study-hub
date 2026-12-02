@@ -61,9 +61,11 @@ Tools: `study_overview`, `subject_topics`, `topic_detail`, `add_topics`, `log_ga
 |---|---|---|
 | `GET /api/p/banks` | | `{banks: [{id, name, how: ["screenshot","typed"], steps: [lines], hint}]}` (the person's track only) |
 | `POST /api/p/results/read` | `{bank, subject_id, images: ["data:image/jpeg;base64,...", ...] (max 4)}` | `{rows: [Row], provider, usd}` (preview; nothing stored) |
-| `POST /api/p/results` | `{bank, subject_id, day: "YYYY-MM-DD", label?, how: "screenshot"/"typed", rows: [Row]}` | `{id, saved: n, placed: n, unplaced: n, batch_id}` (201) |
+| `POST /api/p/results` | `{bank, subject_id, day: "YYYY-MM-DD", label?, how: "screenshot"/"typed", rows: [Row]}` | `{id, saved: n, placed: n, unplaced: n, batch_id}` (201). A label that is not a topic's name or alias is matched fuzzily inside the subject (`platform/fuzzy.js`: section names without numbers, partial words, synonyms). |
 | `GET /api/p/results` | `?subject_id=&limit=` | `{results: [{id, bank, bank_name, subject_id, day, label, how, right_n, total_n, marks, out_of}]}` |
 | `DELETE /api/p/results/:id` | | `{ok}` |
+| `GET /api/p/results/unmatched` | `?subject_id=` | `{rows: [{row: "res:<id>:<q>", log_id, q, subject_id, bank, bank_name, day, log_label, topic, section, result, suggest: {topic_id, name} or null}]}` ("Not matched yet", newest first) |
+| `POST /api/p/results/move` | `{moves: [{row, topic_id}]}` (max 200) | `{moved: n, batch_id, topics: [{id, name}]}` (one undoable change; a label whose rows all move is resolved) |
 | `GET /api/p/library` | `?subject_id=&type=` | `{items: [Item], used_bytes, max_bytes}` |
 | `POST /api/p/library` | multipart `file` + `title`, `subject_id?`, `doc_type?`; or JSON `{kind: "link", url, title, subject_id?, doc_type?}` / `{kind: "note", title, text, subject_id?, doc_type?}` | `{item: Item}` (201) |
 | `GET /api/p/library/:id` | | `{item: Item, text: string (first 20,000 chars) or null}` |
@@ -73,7 +75,7 @@ Tools: `study_overview`, `subject_topics`, `topic_detail`, `add_topics`, `log_ga
 | `GET /api/p/library/search` | `?q=&subject_id=` | `{hits: [{item_id, title, page, n, snippet}]}` (snippet marks matches with `[` and `]`) |
 `Row`: `{q, result: "right"/"wrong"/"partial"/"omitted"/null, marks, out_of, topic, section, others_pct}` (numbers and
 short labels only). `Item`: `{id, kind, title, subject_id, doc_type, filename, mime, size, pages, url, text_status, created_at}`.
-Tools: `log_results`, `library_search`, `library_read`.
+Tools: `log_results`, `result_move`, `library_search`, `library_read`.
 
 ## WP3 Cards and me (`platform/cards.js`, `me.js`, `papers.js` stretch)
 | Route | Body | Reply |

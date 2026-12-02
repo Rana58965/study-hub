@@ -4,6 +4,7 @@ import { get, post, del, load, qs } from './api.js';
 import { h, icon, btn, linkBtn, sheet, confirmSheet, toast, field, input, select, seg, pageHead, loading, errorState, state, busy, plural, fmtDay, todayIso, scoreText, askClaude } from './kit.js';
 
 export function render(root, ctx) {
+  if (ctx.param === 'unmatched') return renderUnmatched(root, ctx);
   if (ctx.param) return renderLog(root, ctx);
   return renderHome(root, ctx);
 }
@@ -12,7 +13,8 @@ const HOW_ICON = { screenshot: 'photo', typed: 'type' };
 
 function renderHome(root, { app }) {
   root.append(pageHead('Results'), loading(3));
-  Promise.all([get('/api/p/banks'), get('/api/p/results' + qs({ limit: 30 })), get('/api/p/subjects').catch(() => ({ subjects: [] }))]).then(([b, r, s]) => {
+  Promise.all([get('/api/p/banks'), get('/api/p/results' + qs({ limit: 30 })), get('/api/p/subjects').catch(() => ({ subjects: [] })),
+    get('/api/p/results/unmatched').catch(() => ({ rows: [] }))]).then(([b, r, s, u]) => {
     const names = Object.fromEntries(s.subjects.map(x => [x.id, x.name]));
     const banks = h('div', { class: 'banks' }, b.banks.map(bk => h('a', { class: 'bank', href: `#results/${encodeURIComponent(bk.id)}` },
       h('b', null, bk.name), h('span', { class: 'how', 'aria-label': bk.how.join(' or ') }, bk.how.map(x => icon(HOW_ICON[x] || 'type'))))));
@@ -29,6 +31,10 @@ function renderHome(root, { app }) {
         h('div', { class: 'grow' }, h('b', null, 'Do it in Claude instead'),
           h('p', { class: 'foot', style: 'margin-top:2px' }, 'In the Claude app, share your screenshot and say "log my Seneca results for Biology". Claude saves it here through your connector.'),
           h('div', { style: 'margin-top:8px' }, askClaude("I'm sending a screenshot of my results: log them in my Study Hub.", 'Open my Claude', { app })))) : null,
+      u.rows.length ? h('a', { class: 'tile', href: '#results/unmatched', style: 'margin-top:var(--gap);flex-direction:row;gap:12px;align-items:flex-start;text-decoration:none;color:inherit' },
+        h('span', { class: 'ftype' }, icon('warn')),
+        h('div', { class: 'grow' }, h('b', null, 'Not matched yet'),
+          h('p', { class: 'foot', style: 'margin-top:2px' }, `${plural(u.rows.length, 'result row')} could not be put on a topic. Tap to pick the topic for each.`))) : null,
       h('div', { class: 'section-title' }, 'Recent'), recent);
   }).catch(e => root.replaceChildren(pageHead('Results'), errorState(e, () => app.route())));
 }
@@ -44,6 +50,65 @@ function resultSheet(x, names, done) {
     if (!(await confirmSheet({ title: 'Delete this result?', sub: 'It comes off your topic colours too.', ok: 'Delete', danger: true }))) return;
     try { await del(`/api/p/results/${encodeURIComponent(x.id)}`); toast('Result deleted'); done(); } catch (e) { toast(e.message); }
   });
+}
+
+// ------------------------------------------------------------------ "Not matched yet": pick a topic for each row
+const RESULT_WORD = { right: 'Right', partial: 'Partly right', wrong: 'Wrong', omitted: 'Skipped' };
+
+function renderUnmatched(root, { app }) {
+  const back = { href: '#results', label: 'Results' };
+  root.append(pageHead('Not matched yet', { back }), loading(3));
+  Promise.all([get('/api/p/results/unmatched'), get('/api/p/subjects')]).then(async ([u, s]) => {
+    const names = Object.fromEntries(s.subjects.map(x => [x.id, x.name]));
+    const sids = [...new Set(u.rows.map(r => r.subject_id))];
+    const details = await Promise.all(sids.map(id => get(`/api/p/subjects/${encodeURIComponent(id)}`).catch(() => ({ sections: [] }))));
+    const sections = Object.fromEntries(sids.map((id, i) => [id, details[i].sections.filter(sec => sec.topics.length)]));
+    paintUnmatched(root, app, u.rows, names, sections, back);
+  }).catch(e => root.replaceChildren(pageHead('Not matched yet', { back }), errorState(e, () => app.route())));
+}
+
+function topicPicker(sections, value, onchange) {
+  const sel = h('select', { class: 'input', 'aria-label': 'Topic', onchange: e => onchange(e.target.value) },
+    h('option', { value: '' }, 'Choose a topic'),
+    sections.map(sec => h('optgroup', { label: sec.name }, sec.topics.map(t => h('option', { value: t.id, selected: t.id === value }, t.name)))));
+  return sel;
+}
+
+function paintUnmatched(root, app, rows, names, sections, back) {
+  const chosen = new Map(rows.filter(r => r.suggest).map(r => [r.row, r.suggest.topic_id]));
+  const saveLabel = h('span', null, 'Save');
+  const saveBtn = btn(saveLabel, null, 'primary', 'check', { cls: 'btn-lg' });
+  const count = () => { saveLabel.textContent = chosen.size ? `Save ${plural(chosen.size, 'match', 'matches')}` : 'Save'; saveBtn.disabled = !chosen.size; };
+  if (!rows.length) {
+    root.replaceChildren(pageHead('Not matched yet', { back }), state('check', 'Everything is matched', 'Every result you saved is on a topic.', linkBtn('Back to Results', '#results')));
+    return;
+  }
+  const bySubject = new Map();
+  for (const r of rows) { if (!bySubject.has(r.subject_id)) bySubject.set(r.subject_id, []); bySubject.get(r.subject_id).push(r); }
+  const groups = [...bySubject].map(([sid, list]) => {
+    const secs = sections[sid] || [];
+    return h('div', null,
+      h('div', { class: 'section-title' }, names[sid] || 'Subject', h('span', { class: 'aside foot' }, plural(list.length, 'row'))),
+      secs.length ? null : h('p', { class: 'foot' }, 'This subject has no topics yet. Add some on its page, then come back.'),
+      h('div', { class: 'list' }, list.map(r => h('div', { class: 'li', style: 'flex-wrap:wrap;gap:8px' },
+        h('span', { class: 'grow', style: 'min-width:12em' },
+          h('b', null, r.topic || r.section || 'No topic given'),
+          h('span', { class: 'sub' }, [r.topic && r.section ? r.section : null, `${r.log_label || r.bank_name} Q${r.q}`, fmtDay(r.day), RESULT_WORD[r.result]].filter(Boolean).join(' · '))),
+        secs.length ? h('span', { style: 'flex:1 1 14em;min-width:0' }, topicPicker(secs, chosen.get(r.row) || '', v => { if (v) chosen.set(r.row, v); else chosen.delete(r.row); count(); })) : null))));
+  });
+  count();
+  saveBtn.addEventListener('click', () => busy(saveBtn, async () => {
+    if (!chosen.size) return;
+    try {
+      const res = await post('/api/p/results/move', { moves: [...chosen].map(([row, topic_id]) => ({ row, topic_id })) });
+      toast(`Moved ${plural(res.moved, 'row')} onto your topics`, res.batch_id ? { undo: async () => { await post('/api/p/undo', { batch_id: res.batch_id }); toast('Undone'); app.route(); } } : {});
+      app.route();
+    } catch (e) { toast(e.message); }
+  }));
+  root.replaceChildren(pageHead('Not matched yet', { back }),
+    h('p', { class: 'muted', style: 'margin:-12px 0 16px' }, 'These results could not be put on a topic by themselves. Pick the right topic for each one. Our best guess is already picked when there is one.'),
+    h('div', { class: 'stack' }, groups),
+    h('div', { class: 'row', style: 'margin-top:20px;justify-content:flex-end' }, saveBtn));
 }
 
 // ------------------------------------------------------------------ screenshots: downscale in the browser
