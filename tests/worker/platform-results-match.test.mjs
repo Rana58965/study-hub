@@ -1,5 +1,5 @@
 // Results that do not match a topic name exactly: the fuzzy matcher (section names without numbers, partial words,
-// synonyms), the "Not matched yet" list with suggestions, moving rows to a chosen topic (route and result_move tool),
+// synonyms), the "Not matched yet" list with suggestions, moving rows to a chosen topic (route and results_match tool),
 // undo, and isolation.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -144,26 +144,33 @@ test('Not matched yet: listed with a suggestion, moved to the chosen topic in on
   d.close();
 });
 
-test('result_move: their Claude lists the rows waiting and moves them by topic name; another person cannot', async () => {
+test('results_match: their Claude lists the rows waiting and moves them by topic name; another person cannot', async () => {
   const { d, env, a } = await setup();
   const k = await connector(env, a.c);
   const saved = await k.call('log_results', { subject: 'x-biology', rows: [{ q: '1', result: 'wrong', topic: 'Active site shape' }] });
   assert.equal(saved.structuredContent.unplaced, 1);
-  const list = await k.call('result_move', {});
+  const list = await k.call('results_match', {});
   assert.ok(!list.isError, JSON.stringify(list));
-  assert.equal(list.structuredContent.rows.length, 1);
-  const row = list.structuredContent.rows[0].row;
-  assert.equal(list.structuredContent.rows[0].topic, 'Active site shape');
+  assert.equal(list.structuredContent.results.length, 1);
+  const row = list.structuredContent.results[0].id;
+  assert.equal(list.structuredContent.results[0].topic, 'Active site shape');
 
-  const miss = await k.call('result_move', { moves: [{ row, topic: 'Thermodynamics of stars' }] });
+  const miss = await k.call('results_match', { moves: [{ id: row, topic: 'Thermodynamics of stars' }] });
   assert.equal(miss.isError, true);
-  const mv = await k.call('result_move', { moves: [{ row, topic: 'enzymes' }] });
+  const mv = await k.call('results_match', { moves: [{ id: row, topic: 'enzymes' }] });
   assert.ok(!mv.isError, JSON.stringify(mv));
   assert.equal(mv.structuredContent.moved, 1);
   assert.deepEqual(mv.structuredContent.topics, ['Enzymes']);
   assert.equal(d.row("SELECT topic_id FROM evidence WHERE user_id = ? AND obs_key = ?", a.id, row).topic_id, 't-enzymes');
   const ev = d.row("SELECT actor FROM map_events WHERE user_id = ? AND kind = 'results.moved' ORDER BY seq DESC LIMIT 1", a.id);
   assert.equal(ev.actor, 'claude');
+  // Undo through their Claude puts it back in "Not matched yet"; a topic id works as well as a name.
+  const undo = await k.call('undo_change', { batch_id: mv.structuredContent.batch_id });
+  assert.ok(!undo.isError, JSON.stringify(undo));
+  assert.equal(d.row("SELECT topic_id FROM evidence WHERE user_id = ? AND obs_key = ?", a.id, row).topic_id, null);
+  assert.equal((await k.call('results_match', {})).structuredContent.results.length, 1);
+  const byId = await k.call('results_match', { moves: [{ id: row, topic: 't-enzymes' }] });
+  assert.equal(byId.structuredContent.moved, 1);
 
   // Someone else can neither see nor move that row.
   const b = await signedIn(env, 'Sam', { profile: 'alevel' });

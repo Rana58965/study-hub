@@ -75,7 +75,7 @@ Tools: `study_overview`, `subject_topics`, `topic_detail`, `add_topics`, `log_ga
 | `GET /api/p/library/search` | `?q=&subject_id=` | `{hits: [{item_id, title, page, n, snippet}]}` (snippet marks matches with `[` and `]`) |
 `Row`: `{q, result: "right"/"wrong"/"partial"/"omitted"/null, marks, out_of, topic, section, others_pct}` (numbers and
 short labels only). `Item`: `{id, kind, title, subject_id, doc_type, filename, mime, size, pages, url, text_status, created_at}`.
-Tools: `log_results`, `result_move`, `library_search`, `library_read`.
+Tools: `log_results`, `results_match`, `library_search`, `library_read`.
 
 ## WP3 Cards and me (`platform/cards.js`, `me.js`, `papers.js` stretch)
 | Route | Body | Reply |

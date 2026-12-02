@@ -532,7 +532,7 @@ export const TOOLS = [
     module: 'results',
     description: "Saves the user's practice results (a question bank session, an app's score screen or a marked past paper) to their study map. "
       + 'One row per question (or per topic when only topic scores are shown). Numbers and short topic labels only: NEVER send question text or options. '
-      + 'Rows not matched to a topic: result_move.',
+      + 'Rows not matched to a topic: results_match.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -550,18 +550,18 @@ export const TOOLS = [
       const bank = bankFromName(args.bank) || 'other_app';
       const r = await saveResults(env, user, subject, { bank, day: dayOf(args.day), label: args.label, how: 'claude', rows: args.rows, surface: 'chat', via: 'connector' });
       return { saved: r.saved, placed: r.placed, unplaced: r.unplaced, left_out: r.dropped, id: r.id, batch_id: r.batch_id,
-        note: r.unplaced ? `${r.unplaced} row${r.unplaced === 1 ? '' : 's'} could not be matched to a topic yet; they wait in "Not matched yet" (result_move).` : 'All rows are on the map.' };
+        note: r.unplaced ? `${r.unplaced} row${r.unplaced === 1 ? '' : 's'} could not be matched to a topic yet; they wait in "Not matched yet" (results_match).` : 'All rows are on the map.' };
     },
   },
   {
-    name: 'result_move',
+    name: 'results_match',
     module: 'results',
-    description: 'Result rows "Not matched yet". No moves: lists them with a suggested topic. Moves: puts each row on the named topic (one undoable change).',
+    description: 'Results in "Not matched yet". No moves: lists them, each with its id and a suggested topic. Moves: puts each result on a topic; undo_change reverses it.',
     inputSchema: {
       type: 'object',
       properties: {
         subject: { type: 'string' },
-        moves: { type: 'array', maxItems: MOVE_MAX, items: { type: 'object', properties: { row: { type: 'string' }, topic: { type: 'string', description: 'Name or id' } }, required: ['row', 'topic'] } },
+        moves: { type: 'array', maxItems: MOVE_MAX, items: { type: 'object', properties: { id: { type: 'string' }, topic: { type: 'string', description: 'Name or id' } }, required: ['id', 'topic'] } },
       },
       additionalProperties: false,
     },
@@ -569,21 +569,21 @@ export const TOOLS = [
       const subject = args.subject ? await subjectByName(env, user, args.subject) : null;
       if (!Array.isArray(args.moves) || !args.moves.length) {
         const rows = await unmatchedRows(env, user, subject ? subject.id : null, 60);
-        return { rows: rows.map(r => ({ row: r.row, topic: r.topic, section: r.section, from: `${r.log_label || r.bank_name} ${r.day} Q${r.q}`, suggest: r.suggest ? r.suggest.name : null })),
+        return { results: rows.map(r => ({ id: r.row, topic: r.topic, section: r.section, from: `${r.log_label || r.bank_name} ${r.day} Q${r.q}`, suggest: r.suggest ? r.suggest.name : null })),
           note: rows.length ? 'Confirm topics with them, then call again with moves.' : 'Nothing is waiting: every saved row is on a topic.' };
       }
       // Each row's topic by id, exact name, or the closest name in the row's subject.
-      const logIds = [...new Set(args.moves.map(m => String((m && m.row) || '').split(':')[1]).filter(Boolean))];
+      const logIds = [...new Set(args.moves.map(m => String((m && m.id) || '').split(':')[1]).filter(Boolean))];
       const logs = (await env.DB.prepare('SELECT id, subject_id FROM result_logs WHERE user_id = ?1 AND id IN (SELECT value FROM json_each(?2))').bind(user, JSON.stringify(logIds)).all()).results || [];
       const subjOf = new Map(logs.map(l => [l.id, l.subject_id]));
       const idx = await subjectIndexes(env, user, [...new Set(logs.map(l => l.subject_id))]);
       const moves = args.moves.map(m => {
-        const sid = subjOf.get(String((m && m.row) || '').split(':')[1]);
-        if (!sid) throw new HttpError(404, `${(m && m.row) || 'A row'} is not one of their saved results. List them first (result_move with no moves).`);
+        const sid = subjOf.get(String((m && m.id) || '').split(':')[1]);
+        if (!sid) throw new HttpError(404, `${(m && m.id) || 'A result'} is not one of their saved results. List them first (results_match with no moves).`);
         const index = idx.get(sid), want = String(m.topic || '').trim(), key = normLabel(want);
         const hit = index.topics.find(t => t.id === want) || index.topics.find(t => normLabel(t.name) === key) || bestTopic(index, want);
         if (!hit) throw new HttpError(404, `No topic like "${want.slice(0, 80)}" in that subject. Check the name with subject_topics, or add it with add_topics.`);
-        return { row: m.row, topic_id: hit.id || hit.topic_id };
+        return { row: m.id, topic_id: hit.id || hit.topic_id };
       });
       const r = await moveRows(env, user, moves, { actor: 'claude', surface: 'chat', via: 'connector' });
       return { moved: r.moved, topics: r.topics.map(t => t.name), batch_id: r.batch_id };
