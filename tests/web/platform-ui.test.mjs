@@ -188,3 +188,8 @@ test('stylesheet: the map is full-bleed between the bars with Mo\'s canvas token
   assert.match(css, /\.pm-scene \{ touch-action: none;/, 'pinch and pan go to the map, not the page');
   assert.match(css, /\.shell:not\(\.solo\) \.pmap \{ left: var\(--side-w\); bottom: 0; \}/);
 });
+
+test('stylesheet: an icon in a section heading (a library folder) stays heading-sized', () => {
+  const css = read('css/platform.css');
+  assert.match(css, /\.section-title > svg \{[^}]*width: 20px; height: 20px;/);
+});
