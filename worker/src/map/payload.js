@@ -44,20 +44,21 @@ const CTES = `live AS (SELECT t.id, t.name, t.short_name, t.category_id, t.unit_
 
 export const BODY_SQL = `WITH live AS (SELECT t.id, t.name, t.short_name, t.category_id, t.unit_id, t.oncology, t.disciplines, t.yield, t.status
       FROM topics t WHERE t.user_id = ?1 AND t.status IN ${LIVE})
+-- json(...) keeps each list an array: newer SQLite drops the JSON type of a subquery's value.
 SELECT json_object(
-  'units', (SELECT json_group_array(json_array(u.id, u.name, u.category_id, u.lane, u.mehlman_rank, xrn.rank, xrc.rank)) FROM units u ${rankJoin('u')}
-      WHERE u.user_id = ?1 AND u.id IN (SELECT unit_id FROM live WHERE unit_id IS NOT NULL)),
-  'topics', (SELECT json_group_array(json_array(t.id, t.name, t.short_name, t.category_id, t.unit_id,
+  'units', json((SELECT json_group_array(json_array(u.id, u.name, u.category_id, u.lane, u.mehlman_rank, xrn.rank, xrc.rank)) FROM units u ${rankJoin('u')}
+      WHERE u.user_id = ?1 AND u.id IN (SELECT unit_id FROM live WHERE unit_id IS NOT NULL))),
+  'topics', json((SELECT json_group_array(json_array(t.id, t.name, t.short_name, t.category_id, t.unit_id,
         CASE WHEN p.x IS NULL THEN NULL ELSE round(p.x, 1) END, CASE WHEN p.y IS NULL THEN NULL ELSE round(p.y, 1) END,
         ${YIELD_SQL}, ${T1000_SQL}, ${CERT_SQL}, ${BAND_INDEX_SQL},
         coalesce(s.misses_n, 0), coalesce(s.cards_n, 0), s.last_miss_at, ${topicFlagsSql({ t: 't', s: 's' })},
         coalesce(t.oncology, 0), coalesce(t.disciplines, 0), s.trend, ${FACET_T_SQL('diagnose')}, ${FACET_T_SQL('manage')}))
       FROM live t LEFT JOIN topic_positions p ON p.user_id = ?1 AND p.kind = 'topic' AND p.ref_id = t.id
-      LEFT JOIN topic_scores s ON s.user_id = ?1 AND s.topic_id = t.id),
-  'links', (SELECT json_group_array(json_array(l.from_id, l.to_id, ${TYPE_CODE_SQL}, ${STRENGTH_SQL}, ${CONFUSION_SQL}, ${LINK_FLAGS_SQL}))
+      LEFT JOIN topic_scores s ON s.user_id = ?1 AND s.topic_id = t.id)),
+  'links', json((SELECT json_group_array(json_array(l.from_id, l.to_id, ${TYPE_CODE_SQL}, ${STRENGTH_SQL}, ${CONFUSION_SQL}, ${LINK_FLAGS_SQL}))
       FROM links l JOIN topics a ON a.user_id = l.user_id AND a.id = l.from_id AND a.status IN ${LIVE}
       JOIN topics b ON b.user_id = l.user_id AND b.id = l.to_id AND b.status IN ${LIVE}
-      WHERE l.user_id = ?1 AND l.status IN ('active', 'proposed') AND l.from_id != l.to_id)
+      WHERE l.user_id = ?1 AND l.status IN ('active', 'proposed') AND l.from_id != l.to_id))
 ) AS body`;
 
 const byId = (x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0);
