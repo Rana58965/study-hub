@@ -759,9 +759,10 @@ const cardRate = {
 const cardEdit = {
   name: 'card_edit',
   module: 'cards',
-  description: 'Finds and fixes the student\'s own flashcards: find {text} lists up to 10 matches; find "to_fix" lists the cards waiting for you (skipped with a reason, forgotten 4+ times, or slow), with why. Then card_id with front and/or back to correct it, keep true to leave it as it is, suspended to pause or resume, or delete true (ask first). Your own words only.',
+  description: 'Finds and fixes the student\'s own flashcards: find {text} lists up to 10 matches; find "to_fix" lists cards waiting for you, with why. Then card_id with front/back to correct it, topic (name or id) to move it, reviews kept, keep true to leave it, suspended to pause or resume, or delete true (ask first). Your own words only.',
   inputSchema: { type: 'object', additionalProperties: false, properties: { find: { type: 'string' }, card_id: { type: ['integer', 'string'] }, keep: { type: 'boolean' },
-    front: { type: 'string', maxLength: FRONT_BACK_MAX - 1 }, back: { type: 'string', maxLength: FRONT_BACK_MAX - 1 }, suspended: { type: 'boolean' }, delete: { type: 'boolean' } } },
+    front: { type: 'string', maxLength: FRONT_BACK_MAX - 1 }, back: { type: 'string', maxLength: FRONT_BACK_MAX - 1 }, suspended: { type: 'boolean' }, delete: { type: 'boolean' },
+    topic: { type: 'string' } } },
   annotations: { readOnlyHint: false, destructiveHint: true },
   async run(env, user, args) {
     const ctx = { actor: 'claude', surface: 'chat', via: 'platform:card_edit' };
@@ -777,8 +778,19 @@ const cardEdit = {
     if (args.delete === true) { await deleteCard(env, user, args.card_id, ctx); return { deleted: true, card_id: args.card_id, note: 'Deleted; this cannot be undone.' }; }
     const body = {};
     for (const k of ['front', 'back', 'suspended', 'keep']) if (args[k] !== undefined) body[k] = args[k];
+    let topicName = null;
+    if (args.topic != null) {
+      // By name or id, as topic_edit finds a topic; patchCard then checks the id as cards_add does (one of their live
+      // topics, the card takes its subject) and moves only topic_id and subject_id, so the schedule and reviews stay.
+      const { resolveTopic } = await import('./subjects.js');   // dynamic: subjects.js imports this file
+      const t = await resolveTopic(env, user, args.topic);
+      if (t.ambiguous) return t;
+      body.topic_id = t.id;
+    }
     const card = await patchCard(env, user, args.card_id, body, ctx);
-    return { card: { id: card.id, front: card.front, back: card.back, suspended: !!card.suspended }, changed: Object.keys(body) };
+    if (args.topic != null && card.topic_id) topicName = (await env.DB.prepare('SELECT name FROM topics WHERE user_id = ?1 AND id = ?2').bind(user, card.topic_id).first())?.name ?? null;
+    return { card: { id: card.id, front: card.front, back: card.back, suspended: !!card.suspended, ...(args.topic != null ? { topic_id: card.topic_id, topic: topicName } : {}) },
+      changed: Object.keys(body).map(k => (k === 'topic_id' ? 'topic' : k)) };
   },
 };
 

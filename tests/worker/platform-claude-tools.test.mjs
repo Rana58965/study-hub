@@ -99,6 +99,48 @@ test('card_edit: find, fix, pause, delete; another student\'s card is not found'
   assert.equal((await R('card_edit', { find: 'osmosis' })).data.cards.length, 0);
 });
 
+test('card_edit topic: moves a card by name or id, keeping its reviews; shared names, unknown and other students\' topics', async () => {
+  const { d, alex, sam, R } = await setup();
+  const topicsOf = async (c, sid) => (await c.call('GET', `/api/p/subjects/${sid}`)).data.sections.flatMap(s => s.topics);
+  const membranes = (await topicsOf(alex.c, 'alevel-biology')).find(t => t.name === 'Cell membranes').id;
+  const chemEnzymes = (await topicsOf(alex.c, 'alevel-chemistry')).find(t => t.name === 'Enzymes').id;
+  const add = await R('cards_add', { cards: [{ front: 'What does a catalyst do?', back: 'Lowers the activation energy', topic_id: membranes }] });
+  const id = add.data.cards[0].id;
+  assert.equal((await alex.c.call('POST', `/api/p/cards/${id}/review`, { rating: 3 })).status, 200);
+  const before = d.db.prepare('SELECT fsrs_json, due_at, state, reps, lapses FROM cards WHERE id = ?').get(id);
+  assert.ok(d.db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE user_id = ? AND card_id = ?').get(alex.id, id).n > 0);
+
+  // A name two subjects share: asked which, nothing moved.
+  let r = await R('card_edit', { card_id: id, topic: 'enzymes' });
+  assert.equal(r.data.ambiguous, true, r.text);
+  assert.equal(r.data.candidates.length, 2);
+  assert.equal(d.db.prepare('SELECT topic_id FROM cards WHERE id = ?').get(id).topic_id, membranes);
+
+  // By id from the choices: the card moves, takes the topic's subject, keeps its schedule, and its reviews follow.
+  r = await R('card_edit', { card_id: id, topic: r.data.candidates.find(c => c.subject === 'Chemistry').id });
+  assert.equal(r.error, false, r.text);
+  assert.deepEqual([r.data.card.topic_id, r.data.card.topic, r.data.changed], [chemEnzymes, 'Enzymes', ['topic']]);
+  const after = d.db.prepare('SELECT topic_id, subject_id, fsrs_json, due_at, state, reps, lapses FROM cards WHERE id = ?').get(id);
+  assert.deepEqual([after.topic_id, after.subject_id], [chemEnzymes, 'alevel-chemistry']);
+  assert.deepEqual({ fsrs_json: after.fsrs_json, due_at: after.due_at, state: after.state, reps: after.reps, lapses: after.lapses }, { ...before });
+  const ev = d.db.prepare('SELECT DISTINCT topic_id FROM evidence WHERE user_id = ? AND card_id = ?').all(alex.id, id).map(x => x.topic_id);
+  assert.deepEqual(ev, [chemEnzymes], 'what the map learned from it moves too');
+
+  // By name, with a fix in the same call.
+  r = await R('card_edit', { card_id: id, topic: 'cell membranes', back: 'Speeds up a reaction by lowering the activation energy' });
+  assert.equal(r.error, false, r.text);
+  assert.equal(d.db.prepare('SELECT topic_id FROM cards WHERE id = ?').get(id).topic_id, membranes);
+  assert.deepEqual(r.data.changed.sort(), ['back', 'topic']);
+
+  // A topic they do not have, by name or by another student's id, is refused and the card stays.
+  assert.equal((await R('card_edit', { card_id: id, topic: 'Quantum gravity' })).error, true);
+  const samSubject = (await sam.c.call('GET', '/api/p/subjects')).data.subjects[0].id;
+  await sam.c.call('POST', `/api/p/subjects/${samSubject}/topics`, { sections: [{ name: 'Cells', topics: [{ name: 'Osmosis' }] }] });
+  const samTopic = (await topicsOf(sam.c, samSubject)).find(t => t.name === 'Osmosis').id;
+  assert.equal((await R('card_edit', { card_id: id, topic: samTopic })).error, true, 'not their topic');
+  assert.equal(d.db.prepare('SELECT topic_id FROM cards WHERE id = ?').get(id).topic_id, membranes);
+});
+
 test('the instructions name every new tool', () => {
   for (const t of ['galaxy_edit', 'subject_edit', 'topic_edit', 'card_edit', 'paper_make', 'hub_guide']) assert.ok(INSTRUCTIONS.includes(t), t);
   assert.ok(INSTRUCTIONS.length <= 2000);

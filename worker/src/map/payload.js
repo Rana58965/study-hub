@@ -67,6 +67,9 @@ const byId = (x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0);
  */
 export function numberBody(raw, cats) {
   const b = JSON.parse(raw || '{}');
+  // Newer SQLite (3.5x) passes a sub-query's json_group_array to json_object as text, not JSON: read either.
+  const list = v => (typeof v === 'string' ? JSON.parse(v) : Array.isArray(v) ? v : []);
+  b.units = list(b.units); b.topics = list(b.topics); b.links = list(b.links);
   const catI = new Map((cats || []).map(c => [c[1], c[0]]));
   const units = (b.units || []).slice().sort(byId);
   const unitI = new Map(units.map((u, i) => [u[0], i]));
